@@ -75,8 +75,7 @@ Stock catapultPayment(Stock stock, int price) {
   return cost;
 }
 
-void _payCatapult(Stock stock, int price) {
-  final cost = catapultPayment(stock, price);
+void _spend(Stock stock, Stock cost) {
   for (final g in goods) {
     stock[g] -= cost[g];
   }
@@ -262,8 +261,8 @@ bool canPlace(GameState s, int p, String item, int t, [int? sea]) {
 List<String> affordable(GameState s, int p) {
   final stock = s.players[p].stock;
   final out = <String>[];
-  for (final item in const ['city', 'weapon', 'boat']) {
-    if (!recipes(s.settings.level, item).any((r) => canPay(stock, r.cost))) continue;
+  for (final item in const ['city', 'weapon', 'boat', 'catapult']) {
+    if (item == 'catapult' ? stock.total < catapultCost : !recipes(s.settings.level, item).any((r) => canPay(stock, r.cost))) continue;
     if (!territoriesOf(s, p).any((t) => canPlace(s, p, item, t))) continue;
     out.add(item);
   }
@@ -645,35 +644,54 @@ void validateMove(GameState s, int p, Move move) {
 }
 
 void _doMove(GameState s, int p, Move move) {
-  final T = s.territories;
-  if (move.kind == 'catapult' || move.catapult) {
-    T[move.from].catapult = false;
-    T[move.to].catapult = true;
-    if (move.kind == 'catapult') return;
-  }
   if (move.kind == 'stockpile') {
     s.players[p].stockpile = move.to;
-  } else if (move.kind == 'weapon') {
-    T[move.from].weapon = false;
-    T[move.to].weapon = true;
-  } else if (move.kind == 'horse') {
-    T[move.from].horse = false;
-    T[move.to].horse = true;
-    if (move.weaponFrom != null) {
-      T[move.weaponFrom!].weapon = false;
-      T[move.to].weapon = true;
-    }
-  } else {
-    T[move.from].boats.remove(move.sea);
-    T[move.to].boats.add(move.sea!);
-    if (move.horse) {
-      T[move.from].horse = false;
-      T[move.to].horse = true;
-    }
-    if (move.weapon) {
-      T[move.from].weapon = false;
-      T[move.to].weapon = true;
-    }
+    return;
+  }
+  _carry(
+    s.territories,
+    move.kind,
+    move.from,
+    move.to,
+    weaponFrom: move.weaponFrom,
+    sea: move.sea,
+    horse: move.horse,
+    weapon: move.weapon,
+    catapult: move.catapult,
+  );
+}
+
+/// Takes a piece, with what it brings along, off the land it leaves and puts
+/// it on [to], or nowhere when it is lost. Shipments and attacks both use it.
+void _carry(
+  List<TerritoryState> T,
+  String kind,
+  int from,
+  int? to, {
+  int? weaponFrom,
+  int? sea,
+  bool horse = false,
+  bool weapon = false,
+  bool catapult = false,
+}) {
+  final land = T[from], dest = to == null ? null : T[to];
+  final boat = kind == 'boat';
+  if (kind == 'catapult' || (boat && catapult)) {
+    land.catapult = false;
+    dest?.catapult = true;
+  }
+  if (kind == 'horse' || (boat && horse)) {
+    land.horse = false;
+    dest?.horse = true;
+  }
+  final armory = kind == 'weapon' || (boat && weapon) ? from : (kind == 'horse' ? weaponFrom : null);
+  if (armory != null) {
+    T[armory].weapon = false;
+    dest?.weapon = true;
+  }
+  if (boat) {
+    land.boats.remove(sea);
+    dest?.boats.add(sea!);
   }
 }
 
@@ -720,44 +738,26 @@ void _planAttack(GameState s, int p, int target, Force? force) {
 
 // Apply just the board changes of a successful capture, also used on scratch boards by the AI.
 void occupy(GameState s, int p, int target, Force? force) {
-  final T = s.territories, t = T[target];
-  t.owner = p;
-  if (force != null) {
-    if (force.kind == 'catapult' || force.catapult) {
-      T[force.from].catapult = false;
-      t.catapult = true;
-      if (force.kind == 'catapult') return;
-    }
-    if (force.kind == 'weapon') {
-      T[force.from].weapon = false;
-      t.weapon = true;
-    } else if (force.kind == 'horse') {
-      T[force.from].horse = false;
-      t.horse = true;
-      if (force.weaponFrom != null) {
-        T[force.weaponFrom!].weapon = false;
-        t.weapon = true;
-      }
-    } else {
-      T[force.from].boats.remove(force.sea);
-      t.boats.add(force.sea!);
-      if (force.horse) {
-        T[force.from].horse = false;
-        t.horse = true;
-      }
-      if (force.weapon) {
-        T[force.from].weapon = false;
-        t.weapon = true;
-      }
-    }
-  }
+  s.territories[target].owner = p;
+  if (force != null) _carryForce(s, force, target);
 }
+
+void _carryForce(GameState s, Force force, int? to) => _carry(
+  s.territories,
+  force.kind,
+  force.from,
+  to,
+  weaponFrom: force.weaponFrom,
+  sea: force.sea,
+  horse: force.horse,
+  weapon: force.weapon,
+  catapult: force.catapult,
+);
 
 void _resolveAttack(GameState s, int p) {
   final plan = s.conquest.plan;
   if (plan == null) fail('Plan an attack first');
   if (plan.allies.any((a) => a.side == null)) fail('Waiting for allies to decide');
-  final T = s.territories;
   final target = plan.target;
   var attack = attackStrength(s, p, target, plan.force);
   var def = defense(s, target);
@@ -786,19 +786,7 @@ void _resolveAttack(GameState s, int p) {
     occupy(s, p, target, force);
   } else if (force != null) {
     // Repulsed: everything brought into the attack is lost.
-    if (force.catapult) T[force.from].catapult = false;
-    if (force.kind == 'catapult') {
-      T[force.from].catapult = false;
-    } else if (force.kind == 'weapon') {
-      T[force.from].weapon = false;
-    } else if (force.kind == 'horse') {
-      T[force.from].horse = false;
-      if (force.weaponFrom != null) T[force.weaponFrom!].weapon = false;
-    } else {
-      T[force.from].boats.remove(force.sea);
-      if (force.horse) T[force.from].horse = false;
-      if (force.weapon) T[force.from].weapon = false;
-    }
+    _carryForce(s, force, null);
   }
   _emit(
     s,
@@ -908,7 +896,7 @@ GameState apply(GameState state, Action action) {
     case 'buildCatapult':
       final t = action.territory ?? -1;
       if (s.phase != 'development' || !canPlace(s, p, 'catapult', t)) fail('Cannot build a catapult now');
-      _payCatapult(player.stock, catapultCost);
+      _spend(player.stock, catapultPayment(player.stock, catapultCost));
       s.territories[t].catapult = true;
       _emit(s, GameEvent('catapult', {'player': p, 'territory': t}));
     case 'fireCatapult':
@@ -919,7 +907,7 @@ GameState apply(GameState state, Action action) {
       final options = shotOptions(land);
       final hit = action.item ?? options.first;
       if (!options.contains(hit)) fail('That piece is not here');
-      _payCatapult(player.stock, shotCost);
+      _spend(player.stock, catapultPayment(player.stock, shotCost));
       switch (hit) {
         case 'catapult':
           land.catapult = false;
@@ -952,9 +940,7 @@ GameState apply(GameState state, Action action) {
       } else {
         t.city = true;
       }
-      for (final g in goods) {
-        player.stock[g] -= recipe.cost[g];
-      }
+      _spend(player.stock, recipe.cost);
       _emit(s, GameEvent('build', {'player': p, 'item': item, 'territory': tid, 'sea': sea}));
     case 'done':
       if (s.phase != 'development' && s.phase != 'shipment' && s.phase != 'conquest' && s.phase != 'select') fail('Nothing to finish');

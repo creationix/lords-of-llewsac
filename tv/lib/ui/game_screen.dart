@@ -949,7 +949,8 @@ class _GameScreenState extends State<GameScreen> {
                   },
                 ),
               ),
-              Positioned(left: 0, top: 0, right: 40, child: _toastList()),
+              // News lies over the map's lands: taps go through it to them.
+              Positioned(left: 0, top: 0, right: 40, child: IgnorePointer(child: _toastList())),
             ],
           ),
         ),
@@ -1727,7 +1728,6 @@ class _GameScreenState extends State<GameScreen> {
     }
 
     final can = affordable(s, seat);
-    if (p.stock.total >= catapultCost && mine.any((t) => canPlace(s, seat, 'catapult', t))) can.add('catapult');
     final item = _buildItem;
     final preferred = can.contains(_returnToItem) ? _returnToItem : can.firstOrNull;
     final choices = item == null ? can : [item];

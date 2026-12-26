@@ -147,6 +147,39 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('taps reach the lands under the news of a catapult shot', (tester) async {
+    InputMode.keyboard.value = false;
+    InputMode.touch.value = true;
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.reset();
+      InputMode.keyboard.value = true;
+      InputMode.touch.value = false;
+    });
+    final s = conquest();
+    s.settings.citiesToWin = 0;
+    s.players.first.stock = Stock(9, 9, 9, 9);
+    // Red's catapult can reach a rival's city.
+    final from = territoriesOf(s, 0).firstWhere((t) => targetsFrom(s, 0, t).isNotEmpty || neighbors(s, t).any((n) => s.territories[n].owner > 0));
+    final target = neighbors(s, from).firstWhere((n) => s.territories[n].owner > 0, orElse: () => targetsFrom(s, 0, from).first);
+    s.territories[from].catapult = true;
+    s.territories[target].city = true;
+    final session = Session(s);
+    addTearDown(session.close);
+    await tester.pumpWidget(gameApp(session));
+    await settle(tester);
+    expect(session.dispatch(Action('fireCatapult', 0, target: target, item: 'city')), isNull);
+    await tester.pump();
+    final news = find.textContaining('destroyed');
+    expect(news, findsOneWidget);
+    final hit = tester.hitTestOnBinding(tester.getCenter(news));
+    final map = tester.renderObject(find.descendant(of: find.byType(MapView), matching: find.byType(CustomPaint)).first);
+    expect(hit.path.map((e) => e.target), contains(map));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('build a catapult on a phone with mixed goods', (tester) async {
     tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1;
