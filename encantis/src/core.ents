@@ -1,34 +1,51 @@
 // One scratch board per instance. The host fills it synchronously before
 // each call. All offsets below are in 32-bit words, except buffer().
 export memory
-data arena = mut [0:i32; 16384]
-export func buffer() -> u32 => arena as u32
-global w: [*]mut i32 = arena as [*]mut i32
+data words = mut [0:i32; 16384]
+export func buffer() -> u32 => words as u32
+global w: [*]mut i32 = words as [*]mut i32
 
-// Words 0..31 are the board's header. Word 9 is the deal's RNG state for
-// polish, and the chance setting (0 low, 1 medium, 2 high) for planning.
-// Word 14 is the barren kind for polish, and the job for fleet. The result
-// goes in out, words 16..22. Seats and standings hold one word per lord.
-type Out = (target: i32, mode: i32, src: i32, via: i32, gear: i32, rider: i32, sea: i32)
-type Board = (count: u32, players: u32#8, seats: [7]i32, chance: i32, me: i32, follow: i32,
-  leader: i32, level: i32, job: i32, end: i32, out: Out, skill: i32, ahead: [7]i32, seas: u32)
-global board: *mut Board = arena as *mut Board
-// Seat q is 0 for eliminated, 1 for human, 2 for computer, or for polish
-// the draft order.
-func seat(q: i32) -> i32 => ((&board.seats) as [*]i32)[q]
-// Runaway leaders, set once by standings().
-func runaway(q: i32) -> bool => ((&board.ahead) as [*]i32)[q] != 0
+// A territory and a lord. An owner is an i32, as a land without one has -1.
+def limit = 128
+type Place = u32#limit
+type Lord = u32#7
 
-// From word 32, twelve words per territory. kind is the resource for
-// polish and the value in tenths for planning. tried flags a land already
-// attacked, or outside conquest a catapult. The neighbor and berth lists
-// follow the records.
+// kind is the resource for polish and the value in tenths for planning. tried
+// flags a land already attacked, or outside conquest a catapult. The neighbor
+// and berth lists follow the records.
 type Land = (owner: i32, kind: i32, adj: u32, degree: u32, horse: i32, gear: i32,
   city: i32, boats: i32, loot: i32, tried: i32, coast: u32, seas: u32)
-type Berth = (sea: i32, free: i32, boats: i32)
-func land(t: i32) -> *mut Land => &view(Land, w + 32)[t]
-func neighbors(l: *Land) -> []i32 => (w + l.adj)[..l.degree]
+type Berth = (sea: u32, free: i32, boats: i32)
+
+// A lord's sixteen evaluator features, in the weights' order. mines counts
+// gold, iron, coal and timber sites, twice where the land or a neighbor of
+// the same lord has a city.
+type Features = (lands: i32, cities: i32, gear: i32, horses: i32, boats: i32, catapults: i32,
+  mines: [4]i32, pastures: i32, links: i32, exposed: i32, exposed_cities: i32,
+  secure_borders: i32, stock: i32)
+
+// Words 0..31 are the board's header. chance is the deal's RNG state for
+// polish, and the chance setting (0 low, 1 medium, 2 high) for planning.
+// job is the barren kind for polish, and the job for fleet. The result goes
+// in out. Seat q is 0 for eliminated, 1 for human, 2 for computer, or for
+// polish the draft order. ahead flags runaway leaders, set once by standings().
+// From word 32, a record per territory, and after the last one the lists.
+// From word 16000, board evaluator scratch: a site code per land plus 8 for a
+// catapult, then the features, shared by fitting and search, then 16
+// coefficients scaled by 100,000, then the influence, follow-up and failure
+// settings.
+type Out = (target: i32, mode: i32, src: i32, via: i32, gear: i32, rider: i32, sea: i32)
+type Board = (count: u32#(limit + 1), players: u32#8, seats: [7]i32, chance: i32, me: i32, follow: i32,
+  leader: i32, level: i32, job: i32, end: i32, out: Out, skill: i32, ahead: [7]i32, seas: u32,
+  lands: [limit]Land, lists: [14432]i32,
+  sites: [limit]i32, lords: [7]Features, weights: [16]i32, influence: i32, follow_up: i32, failure: i32)
+global board: *mut Board = words as *mut Board
+func land(t: Place) -> *mut Land => &board.lands[t]
+// The land of a move's source, if it has one.
+func source(t: i32) -> ?*mut Land => &board.lands[t as u32]
+func neighbors(l: *Land) -> []Place => ((w + l.adj) as [*]Place)[..l.degree]
 func berths(l: *Land) -> []mut Berth => view(Berth, w + l.coast)[..l.seas]
+func runaway(q: i32) -> bool => (board.ahead[q as u32] ?? 0) != 0
 
 // Deal optimization. The draft and the swap search share one mulberry32 stream.
 global seed: u32 = 0
@@ -40,25 +57,33 @@ func draw() -> f64 {
   return (t ^ (t >> 14)) to f64 / 4294967296.0
 }
 
-func below(n: i32) -> i32 => (draw() * n to f64) to i32
+func below(n: u32) -> u32 => (draw() * n to f64) to u32
 
-data queue: [*]mut i32 = mut [0:i32; 128]
-data seen: [*]mut bool = mut [false; 128]
-data dealt: [*]mut i32 = mut [0:i32; 128]
-data near: [*]mut i32 = mut [0:i32; 128]
-data totals: [*]mut i32 = mut [0:i32; 7]
-data counts: [*]mut i32 = mut [0:i32; 7]
+data queue: *mut [limit]Place = mut [0; limit]
+data seen = mut [false; limit]
+data dealt: *mut [limit]Place = mut [0; limit]
+data near: *mut [limit]Place = mut [0; limit]
+data totals = mut [0:i32; 7]
+data counts = mut [0:i32; 7]
+// One of the first n.
+func pick(from: *[limit]Place, n: u32) -> *mut Land {
+  let i = below(n)
+  assert i < limit
+  return land(from[i])
+}
+// polish has a resource as each land's kind.
+func resource(l: *Land) -> u32#6 => l.kind as u32#6
 
 func cost() -> (penalty: f64) {
   penalty = 0.0
   seen[..board.count] = false
   for s in board.players {
-    let p = seat(s as i32)
-    counts[..7] = 0
+    let p = board.seats[s]
+    counts[..] = 0
     for t in board.count {
-      let l = land(t as i32)
+      let l = land(t)
       continue when l.owner != p
-      counts[l.kind] += 1
+      counts[l.resource()] += 1
       if l.kind != board.job { counts[6] += 1 }
     }
     for k in 7 {
@@ -66,20 +91,21 @@ func cost() -> (penalty: f64) {
       let d = max(0.0, abs(counts[k] to f64 - average) - 0.5)
       penalty += 6.0 * (d * d)
     }
-    for i in board.count {
-      let t = i as i32
-      continue when land(t).owner != p || seen[i]
+    for t in board.count {
+      continue when land(t).owner != p || seen[t]
       penalty += 3.0
       queue[0] = t
-      seen[i] = true
-      let n = 1
-      let head = 0
+      seen[t] = true
+      let n: u32 = 1
+      let head: u32 = 0
       while head < n {
+        assert head < limit
         let x = queue[head]
         head += 1
         for y in land(x).neighbors() {
           continue when seen[y] || land(y).owner != p
           seen[y] = true
+          assert n < limit
           queue[n] = y
           n += 1
         }
@@ -97,14 +123,14 @@ func swap(a: *mut Land, b: *mut Land) {
 
 export func polish() {
   seed = board.chance as u32
-  totals[..7] = 0
-  let n = 0
-  for i in board.count {
-    let t = i as i32
+  totals[..] = 0
+  let n: u32 = 0
+  for t in board.count {
     let l = land(t)
-    totals[l.kind] += 1
+    totals[l.resource()] += 1
     if l.kind != board.job { totals[6] += 1 }
     if l.owner >= 0 {
+      assert n < limit
       dealt[n] = t
       n += 1
     }
@@ -112,16 +138,17 @@ export func polish() {
   let current = cost()
   for _ in 1500 {
     break when current <= 0.0 || n == 0
-    let a = land(dealt[below(n)])
-    let count = 0
+    let a = dealt.pick(n)
+    let count: u32 = 0
     for x in a.neighbors() {
       let owner = land(x).owner
       if owner >= 0 && owner != a.owner {
+        assert count < limit
         near[count] = x
         count += 1
       }
     }
-    let b = land(if count > 0 && draw() < 0.7 { near[below(count)] } else { dealt[below(n)] })
+    let b = if count > 0 && draw() < 0.7 { near.pick(count) } else { dealt.pick(n) }
     continue when a.owner == b.owner || (a.kind == b.kind && draw() < 0.5)
     swap(a, b)
     let next = cost()
@@ -135,12 +162,12 @@ export func polish() {
 // berths (sea, spare berths, boats) in first-boat order. No random draws.
 func points(l: *Land) -> i32 => 1 + l.horse + 3 * l.gear + 2 * l.city
 func value(l: *Land) -> f64 => l.kind to f64 / 10.0
-func touches(l: *Land, x: i32) -> bool {
+func touches(l: *Land, x: Place) -> bool {
   for n in l.neighbors() { return true when n == x }
   return false
 }
 
-func bearing(p: i32, t: i32) -> (power: i32) {
+func bearing(p: i32, t: Place) -> (power: i32) {
   power = 0
   for n in land(t).neighbors() {
     let l = land(n)
@@ -148,7 +175,7 @@ func bearing(p: i32, t: i32) -> (power: i32) {
   }
 }
 
-func defense(t: i32) -> i32 {
+func defense(t: Place) -> i32 {
   let l = land(t)
   let base = if l.owner < 0 { 1 } else { l.points() + l.boats * 2 }
   return base + bearing(l.owner, t)
@@ -160,26 +187,25 @@ func odds(a: i32, d: i32) -> f64 {
   return if a >= d { 1.0 } else { 0.0 }
 }
 
-func vote(q: i32, defender: i32) -> i32 {
-  return 0 when seat(q) != 2 || defender < 0
+func vote(q: Lord, defender: i32) -> i32 {
+  return 0 when board.seats[q] != 2 || defender < 0
   let p = board.me
   return -1 when runaway(p)
   return 1 when runaway(defender)
   let delta = 0
-  for i in board.count {
-    let t = i as i32
-    if land(t).owner == q { delta += bearing(p, t) - bearing(defender, t) }
+  for t in board.count {
+    if land(t).owner == q as i32 { delta += bearing(p, t) - bearing(defender, t) }
   }
   return if delta >= 5 { -1 } elif delta <= -5 { 1 } else { 0 }
 }
 
-func forecast(t: i32, a: i32, d: i32) -> f64 {
+func forecast(t: Place, a: i32, d: i32) -> f64 {
   let owner = land(t).owner
   let alone = odds(a, d)
   let support = 0
   for i in board.players {
     let q = i as i32
-    if q != owner && q != board.me && seat(q) != 0 { support += bearing(q, t) }
+    if q != owner && q != board.me && board.seats[i] != 0 { support += bearing(q, t) }
   }
   let high = odds(a + support, d)
   let low = odds(a, d + support)
@@ -192,7 +218,7 @@ func forecast(t: i32, a: i32, d: i32) -> f64 {
     continue when ally == owner || ally == board.me
     let power = bearing(ally, t)
     continue when power == 0
-    let side = vote(ally, owner)
+    let side = vote(i, owner)
     if side > 0 { attack += power }
     if side < 0 { defend += power }
   }
@@ -200,20 +226,20 @@ func forecast(t: i32, a: i32, d: i32) -> f64 {
   return (3.0 * odds(attack, defend) + alone) / 4.0
 }
 
-func mooring(l: *Land, sea: i32) -> ?*mut Berth {
+func mooring(l: *Land, sea: u32) -> ?*mut Berth {
   for &b in l.berths() { return b when b.sea == sea }
   return none
 }
 
 // A port on the sea with a spare berth.
-func berth(l: *Land, sea: i32) -> ?*mut Berth {
+func berth(l: *Land, sea: u32) -> ?*mut Berth {
   if let b = l.mooring(sea) { return b when b.free > 0 }
   return none
 }
 
 // Fleet planning shares the conquest board. board.job selects shipment (0),
 // timber (1), gold (2) or spare timber for defense (3).
-func danger(t: i32) -> i32 {
+func danger(t: Place) -> i32 {
   let peak = 0
   for n in land(t).neighbors() {
     let q = land(n).owner
@@ -222,36 +248,17 @@ func danger(t: i32) -> i32 {
   return peak - defense(t)
 }
 
-// Board evaluator scratch: a site code per land plus 8 for a catapult, then
-// 16 features per lord, shared by fitting and search, then 16 coefficients
-// scaled by 100,000, then the influence, follow-up and failure settings.
-def sites = 16000
-def features_at = 16128
-def weights = 16240
-def influence_at = 16256
-def follow_up_at = 16257
-def failure_at = 16258
-
-// A lord's sixteen evaluator features, in the weights' order. mines counts
-// gold, iron, coal and timber sites, twice where the land or a neighbor of
-// the same lord has a city.
-type Features = (lands: i32, cities: i32, gear: i32, horses: i32, boats: i32, catapults: i32,
-  mines: [4]i32, pastures: i32, links: i32, exposed: i32, exposed_cities: i32,
-  secure_borders: i32, stock: i32)
-func lords() -> [*]mut Features => view(Features, w + features_at)
-
 func features() {
   // Board.players is a u32#8, so the fill needs no overflow check.
-  let all = lords()
-  all[..board.players] = (0, 0, 0, 0, 0, 0, [0, 0, 0, 0], 0, 0, 0, 0, 0, 0)
-  for i in board.count {
-    let t = i as i32
+  board.lords[..board.players] = (0, 0, 0, 0, 0, 0, [0, 0, 0, 0], 0, 0, 0, 0, 0, 0)
+  for t in board.count {
     let l = land(t)
     let p = l.owner
-    continue when p < 0
-    let f = &lords()[p]
-    let meta = w[sites + t]
-    let site = meta & 7
+    let lord = p as u32
+    continue when lord >= 7
+    let f = &board.lords[lord]
+    let meta = board.sites[t]
+    let site = meta as u32 & 7
     let doubled = l.city
     let rival = 0
     let friends = 0
@@ -270,10 +277,7 @@ func features() {
     f.horses += l.horse
     f.boats += l.boats
     f.catapults += meta >> 3
-    if site > 0 && site < 5 {
-      let mines = (&f.mines) as [*]mut i32
-      mines[site - 1] += 1 + doubled
-    }
+    if let mine = &f.mines[site - 1] { mine.* += 1 + doubled }
     if site == 5 { f.pastures += 1 }
     f.links += friends
     if rival > 0 {
@@ -297,11 +301,10 @@ func board_value() -> i32 {
   let ours = 0
   let leader = -100000000
   for i in board.players {
-    let lord = &lords()[i]
+    let lord = &board.lords[i]
     continue when lord.lands == 0
-    let f = view(i32, lord)
     let score = 0
-    for j in 16 { score += f[j] * w[weights + j] }
+    for j, feature in lord.i32 { score += feature * board.weights[j] }
     if i as i32 == board.me { ours = score } else { leader = max(leader, score) }
   }
   return 10000000 when leader == -100000000
@@ -314,11 +317,10 @@ global influence: f64 = 0.0
 global initial_value: i32 = 0
 global projection: f64 = 0.0
 
-func route_value(port: i32, sea: i32) -> (score: f64) {
+func route_value(port: Place, sea: u32) -> (score: f64) {
   let from = land(port)
   score = 0.0
-  for i in board.count {
-    let t = i as i32
+  for t in board.count {
     let l = land(t)
     continue when l.owner == board.me || l.berth(sea) == none
     let a = bearing(board.me, t)
@@ -337,16 +339,14 @@ func route_value(port: i32, sea: i32) -> (score: f64) {
 func ferry() -> bool {
   let me = board.me
   let best = 0.0
-  for i in board.count {
-    let src = i as i32
+  for src in board.count {
     let from = land(src)
     continue when from.owner != me || from.boats == 0 || from.horse + from.gear == 0
     do inland {
       for n in from.neighbors() { break inland when land(n).owner != me }
       for b in from.berths() {
         continue when b.boats == 0
-        for j in board.count {
-          let target = j as i32
+        for target in board.count {
           let dest = land(target)
           continue when dest.owner != me || src == target || dest.berth(b.sea) == none
           let h = from.horse * (1 - dest.horse)
@@ -365,7 +365,7 @@ func ferry() -> bool {
             board.out.src = src
             board.out.gear = g
             board.out.rider = h
-            board.out.sea = b.sea
+            board.out.sea = b.sea as i32
           }
         }
       }
@@ -377,8 +377,7 @@ func ferry() -> bool {
 func defend_port() {
   // Spend surplus timber on exposed ports, favoring useful cargo.
   let best = -999
-  for i in board.count {
-    let t = i as i32
+  for t in board.count {
     let l = land(t)
     continue when l.owner != board.me || l.seas == 0
     let score = danger(t) + 6 * l.gear + 2 * l.horse + 3 * l.city
@@ -386,7 +385,7 @@ func defend_port() {
     for b in l.berths() {
       continue when b.free == 0
       board.out.target = t
-      board.out.sea = b.sea
+      board.out.sea = b.sea as i32
       best = score
       break
     }
@@ -404,20 +403,22 @@ export func fleet() {
   board.out.gear = 0
   board.out.rider = 0
   let gain = if ship { 0.5 } elif board.job == 1 { 1.0 } else { 12.0 }
-  for i in board.seas {
-    let sea = i as i32
+  for sea in board.seas {
     let current = 0.0
     let potential = 0.0
     let src = -1
+    let risk = 0
     let target = -1
-    for j in board.count {
-      let t = j as i32
+    for t in board.count {
       continue when land(t).owner != board.me
       if let b = land(t).mooring(sea) {
         let score = route_value(t, sea)
         if b.boats > 0 {
           current = max(current, score)
-          if ship && (src < 0 || danger(t) < danger(src)) { src = t }
+          if ship {
+            let d = danger(t)
+            if src < 0 || d < risk { (src, risk) = (t, d) }
+          }
         } elif score > potential {
           target = t
           potential = score
@@ -426,15 +427,15 @@ export func fleet() {
     }
     // Buy only an improvement over the best departure already available.
     continue when potential - current <= gain
-    continue when ship && (src < 0 || danger(src) >= -2)
+    continue when ship && (src < 0 || risk >= -2)
     gain = potential - current
     board.out.target = target
     board.out.src = src
-    board.out.sea = sea
+    board.out.sea = sea as i32
   }
 }
 
-func bonus(t: i32) -> (best: i32) {
+func bonus(t: Place) -> (best: i32) {
   let me = board.me
   best = 0
   for via in land(t).neighbors() {
@@ -446,8 +447,8 @@ func bonus(t: i32) -> (best: i32) {
     }
   }
   return when board.level < 3 || land(t).seas == 0
-  for i in board.count {
-    let from = land(i as i32)
+  for port in board.count {
+    let from = land(port)
     continue when from.owner != me || from.boats == 0
     for b in from.berths() {
       if b.boats > 0 && land(t).berth(b.sea) != none {
@@ -468,8 +469,7 @@ type Move = (mode: i32, src: i32, via: i32, gear_src: i32, rider: i32, port: ?*m
 func reply() -> (worst: f64) {
   let p = board.me
   worst = 0.0
-  for i in board.count {
-    let t = i as i32
+  for t in board.count {
     let l = land(t)
     continue when l.owner != p
     let strength = 0
@@ -488,7 +488,7 @@ global exposed: f64 = 0.0
 
 // Project our best neighboring follow-up before scoring the opponent's
 // best response. Resolve ownership only on this extra ply, never a roll.
-func continuation(t: i32) -> f64 {
+func continuation(t: Place) -> f64 {
   let p = board.me
   let immediate = reply()
   let best = 0.0
@@ -513,7 +513,7 @@ func continuation(t: i32) -> f64 {
 
 // One more likely capture after this one. Only project ownership
 // for the second move, as in the Expert continuation search.
-func future_gain(t: i32, current: i32) -> f64 {
+func future_gain(t: Place, current: i32) -> f64 {
   let best = 0.0
   let target: ?*mut Land = none
   let probability = 0.0
@@ -539,43 +539,38 @@ func future_gain(t: i32, current: i32) -> f64 {
   return 0.0
 }
 
+// Take the rider, the weapon and the boat of a move from where they are, one
+// of each, or with -1 put them back.
+func embark(m: Move, n: i32) {
+  if let from = source(m.src) {
+    if m.rider != 0 { from.horse -= n }
+    if m.mode == 3 { from.boats -= n }
+  }
+  if let carrier = source(m.gear_src) { carrier.gear -= n }
+}
+
 // A failed move can lose cargo and the remaining action.
 func failure(m: Move) -> f64 {
   return 0.0 when m.mode == 0
-  let src = land(m.src)
-  let carrier = land(m.gear_src)
-  if m.rider != 0 { src.horse = 0 }
-  if m.gear_src >= 0 { carrier.gear = 0 }
-  if m.mode == 3 { src.boats -= 1 }
+  m.embark(1)
   let lost = board_value() - initial_value
-  if m.rider != 0 { src.horse = 1 }
-  if m.gear_src >= 0 { carrier.gear = 1 }
-  if m.mode == 3 { src.boats += 1 }
+  m.embark(-1)
   return lost to f64
 }
 
 // Project just the changed fields. Capture does not spend RNG or mutate
 // the actual game. Restore before trying the next route.
-func follow(t: i32, m: Move) -> f64 {
+func follow(t: Place, m: Move) -> f64 {
   let l = land(t)
-  let src = land(m.src)
-  let carrier = land(m.gear_src)
   let old = l.owner
   let h = l.horse
   let g = l.gear
+  let boats = l.boats
+  m.embark(1)
   l.owner = board.me
-  if m.rider != 0 {
-    src.horse = 0
-    l.horse = 1
-  }
-  if m.gear_src >= 0 {
-    carrier.gear = 0
-    l.gear = 1
-  }
-  if m.mode == 3 {
-    src.boats -= 1
-    l.boats += 1
-  }
+  if m.rider != 0 { l.horse = 1 }
+  if m.gear_src >= 0 { l.gear = 1 }
+  if m.mode == 3 { l.boats += 1 }
   if let b = m.port { b.boats -= 1 }
   if let b = m.dest { b.boats += 1 }
   let best = 0.0
@@ -584,25 +579,21 @@ func follow(t: i32, m: Move) -> f64 {
   if influence != 0.0 {
     let current = board_value()
     projection = (current - initial_value) to f64
-    if board.follow != 0 && w[follow_up_at] != 0 {
+    if board.follow != 0 && board.follow_up != 0 {
       projection += 0.55 * future_gain(t, current)
     }
   }
+  m.embark(-1)
   l.owner = old
   l.horse = h
   l.gear = g
-  if m.rider != 0 { src.horse = 1 }
-  if m.gear_src >= 0 { carrier.gear = 1 }
-  if m.mode == 3 {
-    src.boats += 1
-    l.boats -= 1
-  }
+  l.boats = boats
   if let b = m.port { b.boats += 1 }
   if let b = m.dest { b.boats -= 1 }
   return best
 }
 
-func strategic(t: i32) -> (best: f64) {
+func strategic(t: Place) -> (best: f64) {
   let p = board.me
   best = 0.0
   for n in land(t).neighbors() {
@@ -619,7 +610,7 @@ func strategic(t: i32) -> (best: f64) {
   let hold = defense(t)
   for i in board.players {
     let q = i as i32
-    if q != p && seat(q) != 0 && bearing(q, t) >= hold {
+    if q != p && board.seats[i] != 0 && bearing(q, t) >= hold {
       best -= 0.4 * (1.0 + land(t).value() + (6 * land(t).city) to f64)
       break
     }
@@ -627,9 +618,9 @@ func strategic(t: i32) -> (best: f64) {
 }
 
 // The odds of taking each land before this move, by search().
-data prior: [*]mut f64 = mut [0.0:f64; 128]
+data prior = mut [0.0:f64; limit]
 global best_score: f64 = 0.0
-func consider(t: i32, a: i32, d: i32, m: Move) {
+func consider(t: Place, a: i32, d: i32, m: Move) {
   let l = land(t)
   let high = board.chance == 2
   let prob = if board.skill == 1 { odds(a, d) } else { forecast(t, a, d) }
@@ -659,42 +650,42 @@ func consider(t: i32, a: i32, d: i32, m: Move) {
   return when score <= 0.4
   if influence != 0.0 {
     let expected = prob * projection
-    if prob < 1.0 && w[failure_at] != 0 { expected += (1.0 - prob) * failure(m) }
+    if prob < 1.0 && board.failure != 0 { expected += (1.0 - prob) * failure(m) }
     score += influence * expected
   }
   return when score <= best_score
   best_score = score
-  let sea = if let b = m.port { b.sea } else { -1 }
+  let sea = if let b = m.port { b.sea as i32 } else { -1 }
   board.out = Out(t, m.mode, m.src, m.via, m.gear_src, m.rider, sea)
 }
 
 // Compute standings once, before any projection. board.ahead then
 // holds only the flags needed to forecast an undecided vote.
-data scores: [*]mut i32 = mut [0:i32; 7]
+data scores = mut [0:i32; 7]
 func standings() {
-  let ahead = (&board.ahead) as [*]mut i32
+  let ahead = &board.ahead
   let n = board.players
   scores[..n] = 0
   ahead[..n] = 0
-  for i in board.count {
-    let l = land(i as i32)
-    let p = l.owner
-    continue when p < 0
+  for t in board.count {
+    let l = land(t)
+    let p = l.owner as u32
+    continue when p >= 7
     scores[p] += 1 + 10 * l.city
     ahead[p] += l.city
   }
   let lead = -1
   board.leader = -1
   for i in board.players {
-    continue when seat(i as i32) == 0
+    continue when board.seats[i] == 0
     let mine = scores[i]
     if mine > lead {
       lead = mine
-      board.leader = i as i32
+      board.leader = i
     }
     let rival = -1
     for q in board.players {
-      if q != i && seat(q as i32) != 0 { rival = max(rival, scores[q]) }
+      if q != i && board.seats[q] != 0 { rival = max(rival, scores[q]) }
     }
     let lead_with_city = ahead[i] > 0 && mine >= rival + 10
     ahead[i] = (lead_with_city || mine to f64 >= rival to f64 * 1.3 + 3.0) as i32
@@ -707,7 +698,7 @@ export func plan() {
 }
 
 export func value_plan() {
-  influence = w[influence_at] to f64 / 100000.0
+  influence = board.influence to f64 / 100000.0
   initial_value = board_value()
   search()
 }
@@ -718,12 +709,8 @@ func search() {
   best_score = -1000000.0
   let p = board.me
   if board.skill == 3 { exposed = reply() }
-  for i in board.count {
-    let x = i as i32
-    prior[i] = odds(bearing(p, x), defense(x))
-  }
-  for i in board.count {
-    let t = i as i32
+  for t in board.count { prior[t] = odds(bearing(p, t), defense(t)) }
+  for t in board.count {
     let l = land(t)
     continue when l.owner == p || l.tried != 0
     let a = bearing(p, t)
@@ -739,14 +726,13 @@ func search() {
         for src in middle.neighbors() {
           let from = land(src)
           continue when from.owner != p || from.horse == 0 || from.touches(t)
-          let carry = if from.gear != 0 { src } elif middle.gear != 0 { via } else { -1 }
+          let carry = if from.gear != 0 { src as i32 } elif middle.gear != 0 { via as i32 } else { -1 }
           consider(t, a + 1 + 3 * from.gear, d, Move(2, src, via, carry, 1, none, none))
         }
       }
     }
     continue when board.level < 3 || l.seas == 0
-    for j in board.count {
-      let port = j as i32
+    for port in board.count {
       let from = land(port)
       continue when from.owner != p || from.boats == 0
       for &b in from.berths() {
@@ -754,7 +740,7 @@ func search() {
         if let dest = l.berth(b.sea) {
           let far = !from.touches(t)
           let rider = if far { from.horse } else { 0 }
-          let cargo = if far && from.gear != 0 { port } else { -1 }
+          let cargo = if far && from.gear != 0 { port as i32 } else { -1 }
           let extra = if cargo < 0 { 0 } else { 3 }
           consider(t, a + 2 + rider + extra, d, Move(3, port, -1, cargo, rider, b, dest))
         }
@@ -768,23 +754,28 @@ func search() {
 // candidate count, the grid's width and the number of seeds, word 9 the
 // RNG state, and the candidates start at word 32, followed by the seeds.
 export func spread() {
-  let count = w[0]
-  let width = w[1]
-  let n = w[2]
-  seed = w[9] as u32
-  let out = w + 32 + count
-  out[0] = w[32 + below(count)]
-  let size = 1
-  while size < n {
+  let width = words[1]
+  seed = words[9] as u32
+  let cells = words[32..]
+  let count = words[0] as u32
+  assert count <= cells.len
+  let rest = cells[count..]
+  cells = cells[..count]
+  let n = words[2] as u32
+  assert n > 0 && n <= rest.len
+  let out = rest[..n]
+  let first = below(count)
+  assert first < cells.len
+  out[0] = cells[first]
+  let size: u32 = 1
+  while size < out.len {
     let best = -1.0
     let chosen = -1
-    for i in count {
-      let cell = w[32 + i]
+    for cell in cells {
       let x = cell % width
       let y = cell / width
       let minimum = 1.0e30
-      for j in size {
-        let other = out[j]
+      for other in out[..size] {
         let distance = abs(x - other % width) + abs(y - other / width)
         minimum = min(minimum, distance to f64 + draw() * 1.5)
       }
@@ -796,11 +787,17 @@ export func spread() {
     out[size] = chosen
     size += 1
   }
-  w[9] = seed as i32
+  words[9] = seed as i32
 }
 
-test "the header is 32 words and a territory 12" {
-  assert sizeof(Board) == 32 * 4
+test "the board's parts are at the words the host has for them" {
+  let at = board as u32
+  assert (&board.lands) as u32 - at == 32 * 4
+  assert (&board.sites) as u32 - at == 16000 * 4
+  assert (&board.lords) as u32 - at == 16128 * 4
+  assert (&board.weights) as u32 - at == 16240 * 4
+  assert (&board.influence) as u32 - at == 16256 * 4
+  assert (&board.failure) as u32 - at == 16258 * 4
   assert sizeof(Land) == 12 * 4
   assert sizeof(Berth) == 3 * 4
   assert sizeof(Features) == 16 * 4
