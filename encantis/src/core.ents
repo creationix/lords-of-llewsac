@@ -3,7 +3,6 @@
 export memory
 data words = mut [0:i32; 16384]
 export func buffer() -> u32 => words as u32
-global w: [*]mut i32 = words as [*]mut i32
 
 // A territory and a lord. An owner is an i32, as a land without one has -1.
 def limit = 128
@@ -43,8 +42,8 @@ global board: *mut Board = words as *mut Board
 func land(t: Place) -> *mut Land => &board.lands[t]
 // The land of a move's source, if it has one.
 func source(t: i32) -> ?*mut Land => &board.lands[t as u32]
-func neighbors(l: *Land) -> []Place => ((w + l.adj) as [*]Place)[..l.degree]
-func berths(l: *Land) -> []mut Berth => view(Berth, w + l.coast)[..l.seas]
+func neighbors(l: *Land) -> []Place => ((words.ptr + l.adj) as [*]Place)[..l.degree]
+func berths(l: *Land) -> []mut Berth => view(Berth, words.ptr + l.coast)[..l.seas]
 func runaway(q: i32) -> bool => (board.ahead[q as u32] ?? 0) != 0
 
 // Deal optimization. The draft and the swap search share one mulberry32 stream.
@@ -315,7 +314,6 @@ export func assess() { board.out.target = board_value() }
 
 global influence: f64 = 0.0
 global initial_value: i32 = 0
-global projection: f64 = 0.0
 
 func route_value(port: Place, sea: u32) -> (score: f64) {
   let from = land(port)
@@ -547,6 +545,8 @@ func embark(m: Move, n: i32) {
     if m.mode == 3 { from.boats -= n }
   }
   if let carrier = source(m.gear_src) { carrier.gear -= n }
+  if let b = m.port { b.boats -= n }
+  if let b = m.dest { b.boats += n }
 }
 
 // A failed move can lose cargo and the remaining action.
@@ -560,7 +560,7 @@ func failure(m: Move) -> f64 {
 
 // Project just the changed fields. Capture does not spend RNG or mutate
 // the actual game. Restore before trying the next route.
-func follow(t: Place, m: Move) -> f64 {
+func follow(t: Place, m: Move) -> (best: f64, projection: f64) {
   let l = land(t)
   let old = l.owner
   let h = l.horse
@@ -571,11 +571,12 @@ func follow(t: Place, m: Move) -> f64 {
   if m.rider != 0 { l.horse = 1 }
   if m.gear_src >= 0 { l.gear = 1 }
   if m.mode == 3 { l.boats += 1 }
-  if let b = m.port { b.boats -= 1 }
-  if let b = m.dest { b.boats += 1 }
-  let best = 0.0
-  if board.skill == 3 { best = continuation(t) }
-  elif board.follow != 0 && board.skill != 1 { best = strategic(t) }
+  best = if board.skill == 3 {
+    continuation(t)
+  } elif board.follow != 0 && board.skill != 1 {
+    strategic(t)
+  } else { 0.0 }
+  projection = 0.0
   if influence != 0.0 {
     let current = board_value()
     projection = (current - initial_value) to f64
@@ -588,9 +589,6 @@ func follow(t: Place, m: Move) -> f64 {
   l.horse = h
   l.gear = g
   l.boats = boats
-  if let b = m.port { b.boats += 1 }
-  if let b = m.dest { b.boats -= 1 }
-  return best
 }
 
 func strategic(t: Place) -> (best: f64) {
@@ -633,14 +631,19 @@ func consider(t: Place, a: i32, d: i32, m: Move) {
     // A cautious, one-move player. Ignore alliances and future routes.
     return when prob < 0.45
     v = 1.0 + l.value() + (6 * l.city) to f64
-    if influence != 0.0 { v += follow(t, m) }
-  } elif board.skill == 3 {
-    v += follow(t, m)
+  }
+  let projection = 0.0
+  if influence != 0.0 || board.skill == 3 || (board.skill != 1 && board.follow != 0) {
+    let (gain, change) = follow(t, m)
+    v += gain
+    projection = change
+  }
+  if board.skill == 3 {
     if l.gear != 0 { v += 5.0 }
     if l.city != 0 { v += 10.0 }
     if l.loot >= 0 { v += 0.8 * l.loot to f64 }
     if high && board.follow != 0 { v += 10.0 }
-  } elif board.follow != 0 || influence != 0.0 { v += follow(t, m) }
+  }
   if high { v += 5.0 }
   if l.owner < 0 { v -= 0.5 }
   let risk = if m.mode == 0 { 0 } elif m.mode == 3 { 2 + m.rider } else { 1 }
@@ -750,18 +753,18 @@ func search() {
 }
 
 // Pick the candidate with the greatest distance to its nearest seed.
-// Add a little noise to keep the territories varied. Words 0..2 hold the
-// candidate count, the grid's width and the number of seeds, word 9 the
-// RNG state, and the candidates start at word 32, followed by the seeds.
+// Add a little noise to keep the territories varied. The candidates are
+// cells of a grid, and the chosen seeds are written after them.
+type Map = (count: u32, width: i32, seeds: u32, unused: [6]i32, seed: u32, header: [22]i32, cells: [16352]i32)
 export func spread() {
-  let width = words[1]
-  seed = words[9] as u32
-  let cells = words[32..]
-  let count = words[0] as u32
-  assert count <= cells.len
-  let rest = cells[count..]
-  cells = cells[..count]
-  let n = words[2] as u32
+  let map = words as *mut Map
+  let width = map.width
+  let count = map.count
+  let n = map.seeds
+  seed = map.seed
+  assert count <= map.cells.len
+  let cells = map.cells[..count]
+  let rest = map.cells[count..]
   assert n > 0 && n <= rest.len
   let out = rest[..n]
   let first = below(count)
@@ -787,7 +790,7 @@ export func spread() {
     out[size] = chosen
     size += 1
   }
-  words[9] = seed as i32
+  map.seed = seed
 }
 
 test "the board's parts are at the words the host has for them" {
