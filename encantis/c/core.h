@@ -30,7 +30,6 @@ typedef struct w2c_core {
   u32 w2c_g2;
   f64 w2c_g3;
   f64 w2c_g4;
-  f64 w2c_g5;
   wasm_rt_memory_t w2c_memory;
 } w2c_core;
 
