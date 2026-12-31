@@ -52,6 +52,8 @@ export interface TerritoryState {
   weapon: boolean;
   catapult?: boolean;
   city: boolean;
+  /** Around the city here: only a land with a city has one. */
+  wall?: boolean;
   /** One entry per boat, holding the id of the sea it floats on. */
   boats: number[];
 }
@@ -100,7 +102,7 @@ export type Phase =
   | 'over';
 
 export type GameEvent =
-  | { kind: 'catapult'; player: number; territory: number }
+  | { kind: 'catapult' | 'wall'; player: number; territory: number }
   | { kind: 'shot'; player: number; from: number; target: number; defender: number; item: string }
   | { kind: 'phase'; phase: Phase; skipped?: boolean }
   | { kind: 'year'; year: number }
@@ -163,8 +165,8 @@ export interface GameState {
 }
 
 export type Action =
-  | { type: 'buildCatapult'; player: number; territory: number }
-  | { type: 'fireCatapult'; player: number; target: number; item?: 'catapult' | 'weapon' | 'city' | 'boat' | 'horse' }
+  | { type: 'buildCatapult' | 'buildWall'; player: number; territory: number }
+  | { type: 'fireCatapult'; player: number; target: number; item?: 'catapult' | 'weapon' | 'wall' | 'city' | 'boat' | 'horse' }
   | { type: 'pick'; player: number; territory: number }
   | { type: 'placeStockpile'; player: number; territory: number }
   | { type: 'build'; player: number; item: Item; territory: number; pay: Pay; sea?: number }

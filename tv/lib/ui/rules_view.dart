@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
-import '../engine/rules.dart' show catapultCost, catapultRange, shotCost;
+import '../engine/rules.dart' show catapultCost, catapultRange, shotCost, wallCost, wallDefense;
 import '../engine/types.dart';
 import 'guide_diagram.dart';
 import 'icons.dart';
@@ -88,7 +88,7 @@ List<_Lesson> _lessons(Settings? settings, int level, int lords, bool keys) {
         ),
         (
           'Building costs',
-          'City · 4 gold${goods ? ' or 1 each of gold, iron, coal and timber' : ''}\nWeapon · 2 gold${goods ? ' or 1 iron and 1 coal' : ''}${boats ? '\nBoat · 3 gold or 3 timber at a free coastal berth' : ''}${siege ? '\nCatapult · $catapultCost $currency in Domination' : ''}',
+          'City · 4 gold${goods ? ' or 1 each of gold, iron, coal and timber' : ''}\nWeapon · 2 gold${goods ? ' or 1 iron and 1 coal' : ''}${boats ? '\nBoat · 3 gold or 3 timber at a free coastal berth' : ''}${siege ? '\nCatapult · $catapultCost $currency in Domination\nCity wall · $wallCost $currency in Domination' : ''}',
         ),
         ('Where to build', 'A city beside several of your sites can improve them all. A border city also adds 2 strength to nearby battles.'),
       ],
@@ -149,7 +149,7 @@ List<_Lesson> _lessons(Settings? settings, int level, int lords, bool keys) {
       [
         (
           'Counting strength',
-          'Count 1 for each of your lands bordering the target. The defender counts the target too. On those lands add 1 per horse, 2 per city and 3 per weapon.${boats ? ' Boats on the target add 2 each to defense.' : ''}',
+          'Count 1 for each of your lands bordering the target. The defender counts the target too. On those lands add 1 per horse, 2 per city and 3 per weapon.${boats ? ' Boats on the target add 2 each to defense.' : ''}${siege ? ' A wall on the target adds $wallDefense.' : ''}',
         ),
         (
           'Bring one force',
@@ -200,6 +200,10 @@ List<_Lesson> _lessons(Settings? settings, int level, int lords, bool keys) {
           (
             'Choose a piece',
             'The nearest catapult fires up to $catapultRange squares between map icons, even over water or behind the front line. Choose one piece to destroy. The default order is catapult, weapon, city, one boat, horse. The land, site and stockpile stay with their owner.',
+          ),
+          (
+            'City walls · Domination',
+            'During Development, spend $wallCost $currency to wall a land with your city. The wall adds $wallDefense to the defense of that land alone, not to the lands beside it. Whoever captures the city gets it without the wall. A catapult can destroy the wall, and has to before it can hit the city.',
           ),
         ],
       ),

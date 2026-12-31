@@ -95,6 +95,7 @@ Offset _flight(Offset a, Offset b, double t) {
 }
 
 const _gold = Color(0xffffcf62);
+const _stone = Color(0xffd9d2c2);
 
 class _Anim {
   /// Set on the first frame after it is added: [delay] after that frame.
@@ -286,7 +287,7 @@ class MapController extends ChangeNotifier {
           ripple(e.i('territory'), ownerColors(e.i('player'), s).$1, delay);
         case 'catapult':
           if (e['territory'] case final int t) ripple(t, _gold, delay);
-        case 'build':
+        case 'build' || 'wall':
           ripple(e.i('territory'), const Color(0xfffff4c8), delay);
         case 'ship':
           final m = e.move!;
@@ -848,6 +849,38 @@ class _MapViewState extends State<MapView> with SingleTickerProviderStateMixin {
           ..strokeWidth = 0.16
           ..color = const Color(0x38ffffff),
       );
+    }
+    if (t.wall) {
+      // A stone wall just inside the border, with battlements facing the city.
+      final stone = Paint()
+        ..style = PaintingStyle.stroke
+        ..color = dark;
+      canvas.drawPath(shape.path, stone..strokeWidth = 0.62);
+      canvas.drawPath(
+        shape.path,
+        stone
+          ..strokeWidth = 0.46
+          ..color = _stone,
+      );
+      for (final edge in shape.path.computeMetrics()) {
+        // Whole merlons all the way around, however long the border is.
+        final step = edge.length / math.max(1, (edge.length / 0.5).round());
+        for (var i = 0; i * step < edge.length - step / 2; i++) {
+          final merlon = edge.extractPath(i * step, (i + 0.5) * step);
+          canvas.drawPath(
+            merlon,
+            stone
+              ..strokeWidth = 0.86
+              ..color = dark,
+          );
+          canvas.drawPath(
+            merlon,
+            stone
+              ..strokeWidth = 0.7
+              ..color = _stone,
+          );
+        }
+      }
     }
     canvas.restore();
     canvas.drawPath(

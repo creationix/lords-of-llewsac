@@ -208,6 +208,38 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
+  testWidgets('build a city wall on a phone with mixed goods', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final s = conquest()..phase = 'development';
+    s.settings.citiesToWin = 0;
+    final at = territoriesOf(s, 0).first;
+    s.territories[at].city = true;
+    s.players.first
+      ..stock = Stock(1, 2, 2, 1)
+      ..stockpile = at;
+    final before = defense(s, at);
+    final session = Session(s);
+    addTearDown(session.close);
+    await tester.pumpWidget(gameApp(session));
+    await settle(tester);
+    tester.widget<MapView>(find.byType(MapView)).onPick!(at);
+    await settle(tester);
+    final button = find.widgetWithText(TvButton, 'Build wall');
+    await tester.ensureVisible(button);
+    await settle(tester);
+    expect(find.textContaining('Defense $before to ${before + wallDefense}'), findsOneWidget);
+    await tester.tap(button);
+    await settle(tester);
+    expect(session.state.territories[at].wall, isTrue);
+    expect(session.state.players.first.stock.total, 0);
+    expect(find.textContaining('built a city wall in'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
   testWidgets('catapult preview, cancellation and flight with the remote', (tester) async {
     tvScreen(tester);
     final s = conquest();

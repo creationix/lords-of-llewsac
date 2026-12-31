@@ -170,11 +170,15 @@ class TerritoryState {
   String? site; // gold | iron | coal | timber | horses
   bool horse, weapon, city, catapult;
 
+  /// Around the city here: only a land with a city has one.
+  bool wall;
+
   /// One entry per boat, holding the id of the sea it floats on.
   List<int> boats;
-  TerritoryState({this.owner = -1, this.site, this.horse = false, this.weapon = false, this.city = false, this.catapult = false, List<int>? boats})
+  TerritoryState({this.owner = -1, this.site, this.horse = false, this.weapon = false, this.city = false, this.catapult = false, this.wall = false, List<int>? boats})
     : boats = boats ?? [];
-  TerritoryState copy() => TerritoryState(owner: owner, site: site, horse: horse, weapon: weapon, city: city, catapult: catapult, boats: List.of(boats));
+  TerritoryState copy() =>
+      TerritoryState(owner: owner, site: site, horse: horse, weapon: weapon, city: city, catapult: catapult, wall: wall, boats: List.of(boats));
   Map<String, Object?> toJson() => {
     'owner': owner,
     'site': site,
@@ -182,6 +186,7 @@ class TerritoryState {
     'weapon': weapon,
     'city': city,
     if (catapult) 'catapult': true,
+    if (wall) 'wall': true,
     'boats': boats,
   };
   factory TerritoryState.fromJson(Map<String, dynamic> j) => TerritoryState(
@@ -191,6 +196,7 @@ class TerritoryState {
     weapon: j['weapon'] as bool,
     city: j['city'] as bool,
     catapult: j['catapult'] == true,
+    wall: j['wall'] == true,
     boats: List<int>.from(j['boats'] as List),
   );
 }

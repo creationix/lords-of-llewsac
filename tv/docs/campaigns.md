@@ -133,6 +133,20 @@ For the economy experiment, restrict the same run to 720 games starting with at 
 
 Trading improved access to shots more under the one-of-each recipe. More games also reached the cap. Longer games provide more trading opportunities, and these recipes change the total cost as well as the mix of goods. Keep flexible payment for now.
 
+### City walls
+
+A wall costs 6 goods of any kind and adds 4 to the defense of one land with a city, never to the lands beside it. Capture destroys it. A shot can destroy it too, and has to before a shot can reach the city.
+
+Computer lords wall the city whose odds of holding improve most, once they have 4 goods to spare beyond the price. To measure what the purchase is worth, each lord that builds walls played the same policy without them, under the same rules, from `--domination=true --seed=wallfinal --cases=1152` with seats swapped.
+
+| Skill | Score with walls | Walls a game | Shots at walls | Capped out of 2,304 |
+| --- | ---: | ---: | ---: | ---: |
+| Casual | 49.6% | 0.87 | 658 | 508 |
+| Strategic | 50.0% | 0.87 | 528 | 434 |
+| Expert | 50.8% | 0.99 | 585 | 426 |
+
+Overall that is 50.1% ± 0.4 percentage points, so the price is about what a wall is worth to a computer. Buying without goods to spare scored 49.2% ± 0.5 on another seed.
+
 ## Domination personalities
 
 Set Victory to Domination to choose a style on each computer seat. The skill selector still controls search depth. Old and unrecognized styles use Balanced. Styles stay in the lobby when switching victory conditions and have no effect during a city race.

@@ -68,16 +68,17 @@ export const canPay = (stock: Stock, cost: Stock) => GOODS.every((g) => stock[g]
 // ---------------------------------------------------------------------------
 // Queries
 
-export const catapultCost = 8, shotCost = 3;
+export const catapultCost = 8, shotCost = 3, wallCost = 6, wallDefense = 4;
 export const stockSize = (stock: Stock) => GOODS.reduce((n, g) => n + stock[g], 0);
-function payCatapult(stock: Stock, price: number) {
+function payMixed(stock: Stock, price: number) {
   if (stockSize(stock) < price) fail('Not enough goods');
   for (let i = 0; i < price; i++) stock[GOODS.reduce((a, b) => stock[a] > stock[b] ? a : b)]--;
 }
 
 export function shotOptions(t: TerritoryState) {
-  return (['catapult', 'weapon', 'city', 'boat', 'horse'] as const)
-    .filter(k => k === 'boat' ? t.boats.length : t[k]);
+  // A wall shields its city: it has to fall first.
+  return (['catapult', 'weapon', 'wall', 'city', 'boat', 'horse'] as const)
+    .filter(k => k === 'boat' ? t.boats.length : t[k] && !(k === 'city' && t.wall));
 }
 
 export function catapultTargets(s: GameState, p: number) {
@@ -143,7 +144,7 @@ export function defense(s: GameState, target: number): number {
     // Unclaimed land defends with itself and its unclaimed neighbors.
     return 1 + neighbors(s, target).filter((n) => s.territories[n].owner < 0).length;
   }
-  return 1 + unitPoints(t) + 2 * t.boats.length + bearing(s, t.owner, target);
+  return 1 + unitPoints(t) + (t.wall ? wallDefense : 0) + 2 * t.boats.length + bearing(s, t.owner, target);
 }
 
 /** Extra points a brought force adds (units next to the target already count). */
@@ -727,6 +728,7 @@ function planAttack(s: GameState, p: number, target: number, force: Force | null
 export function occupy(s: GameState, p: number, target: number, force: Force | null): void {
   const T = s.territories, t = T[target];
   t.owner = p;
+  delete t.wall;
   if (force) {
     if (force.kind === 'catapult' || (force.kind === 'boat' && force.catapult)) {
       delete T[force.from].catapult;
@@ -840,6 +842,7 @@ export function apply(state: GameState, action: Action): GameState {
     const wasCurrent = currentPlayer(s) === p;
     s.territories.forEach((t) => {
       if (t.owner === p) delete t.catapult;
+      if (t.owner === p) delete t.wall;
       if (t.owner === p) Object.assign(t, { owner: -1, horse: false, weapon: false, city: false, boats: [] });
     });
     if (s.conquest.plan?.defender === p) s.conquest.plan = null;
@@ -894,9 +897,17 @@ export function apply(state: GameState, action: Action): GameState {
     case 'buildCatapult': {
       const id = action.territory;
       if (s.settings.citiesToWin !== 0 || s.phase !== 'development' || !owns(s, p, id) || s.territories[id].catapult) fail('Cannot build a catapult now');
-      payCatapult(player.stock, catapultCost);
+      payMixed(player.stock, catapultCost);
       s.territories[id].catapult = true;
       emit(s, {kind: 'catapult', player: p, territory: id});
+      break;
+    }
+    case 'buildWall': {
+      const id = action.territory, t = s.territories[id];
+      if (s.settings.citiesToWin !== 0 || s.phase !== 'development' || !owns(s, p, id) || !t.city || t.wall) fail('Cannot build a wall there now');
+      payMixed(player.stock, wallCost);
+      t.wall = true;
+      emit(s, {kind: 'wall', player: p, territory: id});
       break;
     }
     case 'fireCatapult': {
@@ -905,7 +916,7 @@ export function apply(state: GameState, action: Action): GameState {
       if (from === undefined) return fail('Cannot fire there');
       const t = s.territories[target], options = shotOptions(t), item = action.item ?? options[0];
       if (!options.includes(item)) return fail('That piece is not here');
-      payCatapult(player.stock, shotCost);
+      payMixed(player.stock, shotCost);
       if (item === 'boat') t.boats.pop();
       else t[item] = false;
       s.conquest.firedCatapult = true;

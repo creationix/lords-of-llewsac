@@ -123,9 +123,14 @@ class ValuePolicy {
           'weapon' => core.row(t) + 5,
           'city' => core.row(t) + 6,
           'boat' => core.row(t) + 7,
+          'wall' => core.row(t) + 12,
           _ => 16000 + t,
         };
-        final amount = piece == 'catapult' ? 8 : 1;
+        final amount = piece == 'catapult'
+            ? 8
+            : piece == 'wall'
+            ? wallDefense
+            : 1;
         w[i] -= amount;
         core.assess();
         w[i] += amount;

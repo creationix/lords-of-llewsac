@@ -53,11 +53,16 @@ bool canPay(Stock stock, Stock cost) => goods.every((g) => stock[g] >= cost[g]);
 const catapultCost = 8;
 const shotCost = 3;
 
+// A wall protects its own city's land and never helps the lands beside it.
+const wallCost = 6;
+const wallDefense = 4;
+
 // Most expensive piece first, then defensive value for ordinary pieces.
+// A wall shields its city: it has to fall first.
 List<String> shotOptions(TerritoryState t) => [
   if (t.catapult) 'catapult',
   if (t.weapon) 'weapon',
-  if (t.city) 'city',
+  if (t.wall) 'wall' else if (t.city) 'city',
   if (t.boats.isNotEmpty) 'boat',
   if (t.horse) 'horse',
 ];
@@ -65,7 +70,7 @@ String? catapultHit(TerritoryState t) => shotOptions(t).firstOrNull;
 
 // Spend the most plentiful goods first, keeping gold for flexible purchases
 // when amounts tie. The UI previews this same deterministic payment.
-Stock catapultPayment(Stock stock, int price) {
+Stock mixedPayment(Stock stock, int price) {
   if (stock.total < price) fail('Not enough goods');
   final cost = Stock();
   for (var i = 0; i < price; i++) {
@@ -146,7 +151,7 @@ int defense(GameState s, int target) {
     // Unclaimed land defends with itself and its unclaimed neighbors.
     return 1 + neighbors(s, target).where((n) => s.territories[n].owner < 0).length;
   }
-  return 1 + unitPoints(t) + 2 * t.boats.length + bearing(s, t.owner, target);
+  return 1 + unitPoints(t) + (t.wall ? wallDefense : 0) + 2 * t.boats.length + bearing(s, t.owner, target);
 }
 
 /// Extra points a brought force adds (units next to the target already count).
@@ -251,6 +256,7 @@ bool canPlace(GameState s, int p, String item, int t, [int? sea]) {
   final ts = s.territories[t];
   if (ts.owner != p) return false;
   if (item == 'catapult') return s.settings.domination && !ts.catapult;
+  if (item == 'wall') return s.settings.domination && ts.city && !ts.wall;
   if (item == 'weapon') return !ts.weapon;
   if (item == 'city') return !ts.city;
   if (s.settings.level < 3) return false;
@@ -261,8 +267,13 @@ bool canPlace(GameState s, int p, String item, int t, [int? sea]) {
 List<String> affordable(GameState s, int p) {
   final stock = s.players[p].stock;
   final out = <String>[];
-  for (final item in const ['city', 'weapon', 'boat', 'catapult']) {
-    if (item == 'catapult' ? stock.total < catapultCost : !recipes(s.settings.level, item).any((r) => canPay(stock, r.cost))) continue;
+  for (final item in const ['city', 'weapon', 'boat', 'catapult', 'wall']) {
+    final afford = switch (item) {
+      'catapult' => stock.total >= catapultCost,
+      'wall' => stock.total >= wallCost,
+      _ => recipes(s.settings.level, item).any((r) => canPay(stock, r.cost)),
+    };
+    if (!afford) continue;
     if (!territoriesOf(s, p).any((t) => canPlace(s, p, item, t))) continue;
     out.add(item);
   }
@@ -737,8 +748,11 @@ void _planAttack(GameState s, int p, int target, Force? force) {
 }
 
 // Apply just the board changes of a successful capture, also used on scratch boards by the AI.
+// The city changes hands but its wall falls.
 void occupy(GameState s, int p, int target, Force? force) {
-  s.territories[target].owner = p;
+  s.territories[target]
+    ..owner = p
+    ..wall = false;
   if (force != null) _carryForce(s, force, target);
 }
 
@@ -840,6 +854,7 @@ GameState apply(GameState state, Action action) {
           ..weapon = false
           ..catapult = false
           ..city = false
+          ..wall = false
           ..boats = [];
       }
     }
@@ -896,9 +911,15 @@ GameState apply(GameState state, Action action) {
     case 'buildCatapult':
       final t = action.territory ?? -1;
       if (s.phase != 'development' || !canPlace(s, p, 'catapult', t)) fail('Cannot build a catapult now');
-      _spend(player.stock, catapultPayment(player.stock, catapultCost));
+      _spend(player.stock, mixedPayment(player.stock, catapultCost));
       s.territories[t].catapult = true;
       _emit(s, GameEvent('catapult', {'player': p, 'territory': t}));
+    case 'buildWall':
+      final t = action.territory ?? -1;
+      if (s.phase != 'development' || !canPlace(s, p, 'wall', t)) fail('Cannot build a wall there now');
+      _spend(player.stock, mixedPayment(player.stock, wallCost));
+      s.territories[t].wall = true;
+      _emit(s, GameEvent('wall', {'player': p, 'territory': t}));
     case 'fireCatapult':
       final target = action.target ?? -1;
       final origin = catapultTargets(s, p)[target];
@@ -907,12 +928,14 @@ GameState apply(GameState state, Action action) {
       final options = shotOptions(land);
       final hit = action.item ?? options.first;
       if (!options.contains(hit)) fail('That piece is not here');
-      _spend(player.stock, catapultPayment(player.stock, shotCost));
+      _spend(player.stock, mixedPayment(player.stock, shotCost));
       switch (hit) {
         case 'catapult':
           land.catapult = false;
         case 'weapon':
           land.weapon = false;
+        case 'wall':
+          land.wall = false;
         case 'city':
           land.city = false;
         case 'boat':

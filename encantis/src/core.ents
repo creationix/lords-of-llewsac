@@ -11,10 +11,11 @@ def most_lords = 7
 type Lord = u32#most_lords
 
 // kind is the resource for polish and the value in tenths for planning. tried
-// flags a land already attacked, or outside conquest a catapult. The neighbor
-// and berth lists follow the records.
+// flags a land already attacked, or outside conquest a catapult. wall is the
+// defense a city wall adds to this land alone, gone once it is captured. The
+// neighbor and berth lists follow the records.
 type Land = (owner: i32, kind: i32, adj: u32, degree: u32, horse: i32, gear: i32,
-  city: i32, boats: i32, loot: i32, tried: i32, coast: u32, seas: u32)
+  city: i32, boats: i32, loot: i32, tried: i32, coast: u32, seas: u32, wall: i32)
 type Berth = (sea: u32, free: i32, boats: i32)
 
 // A lord's sixteen evaluator features, in the weights' order. mines counts
@@ -38,7 +39,7 @@ type Out = (target: i32, mode: i32, src: i32, via: i32, gear: i32, rider: i32, s
 type Board = (count: u32#(limit + 1), players: u32#(most_lords + 1), seats: [most_lords]i32,
   chance: i32, me: i32, follow: i32, leader: i32, level: i32, job: i32, end: i32,
   out: Out, skill: i32, ahead: [most_lords]i32, seas: u32,
-  lands: [limit]Land, lists: [14432]i32,
+  lands: [limit]Land, lists: [14304]i32,
   sites: [limit]i32, lords: [most_lords]Features, weights: [16]i32, influence: i32, follow_up: i32, failure: i32)
 global board: *mut Board = words as *mut Board
 
@@ -197,7 +198,7 @@ func bearing(p: i32, t: Place) -> (power: i32) {
 
 func defense(t: Place) -> i32 {
   let l = land(t)
-  let base = if l.owner < 0 { 1 } else { l.points() + l.boats * 2 }
+  let base = if l.owner < 0 { 1 } else { l.points() + l.boats * 2 + l.wall }
   return base + bearing(l.owner, t)
 }
 
@@ -520,9 +521,12 @@ func continuation(t: Place) -> f64 {
       continue when prob == 0.0
       let worth = 3.0 + l.value() * 2.5 + (16 * l.city) to f64
         + (5 * l.gear) to f64 + min(12, max(0, l.loot)) to f64
+      let wall = l.wall
       l.owner = p
+      l.wall = 0
       let after = reply()
       l.owner = q
+      l.wall = wall
       best = max(best, (prob - prior[n]) * worth + 0.45 * prob * (immediate - after))
     }
   }
@@ -549,9 +553,12 @@ func future_gain(t: Place, current: i32) -> f64 {
   }
   if let l = target {
     let old = l.owner
+    let wall = l.wall
     l.owner = board.me
+    l.wall = 0
     let next = board_value()
     l.owner = old
+    l.wall = wall
     return probability * (next - current) to f64
   }
   return 0.0
@@ -586,8 +593,10 @@ func follow(t: Place, m: Move) -> (best: f64, projection: f64) {
   let h = l.horse
   let g = l.gear
   let boats = l.boats
+  let wall = l.wall
   m.embark(1)
   l.owner = board.me
+  l.wall = 0
   if m.rider != 0 { l.horse = 1 }
   if m.gear_src >= 0 { l.gear = 1 }
   if m.mode == sail { l.boats += 1 }
@@ -609,6 +618,7 @@ func follow(t: Place, m: Move) -> (best: f64, projection: f64) {
   l.horse = h
   l.gear = g
   l.boats = boats
+  l.wall = wall
 }
 
 func strategic(t: Place) -> (best: f64) {
@@ -825,7 +835,7 @@ test "the board's and the map's parts are at the words the host has for them" {
   assert (&map.seed) as u32 - at == 9 * 4
   assert (&map.cells) as u32 - at == 32 * 4
   assert sizeof(Map) == words.len * 4 && sizeof(Board) <= words.len * 4
-  assert sizeof(Land) == 12 * 4
+  assert sizeof(Land) == 13 * 4
   assert sizeof(Berth) == 3 * 4
   assert sizeof(Features) == 16 * 4
 }

@@ -5,10 +5,10 @@ import 'map.dart';
 
 export 'core_native.dart' if (dart.library.js_interop) 'core_web.dart' show assess, valuePlan, describe, fleet, plan, polish, words;
 
-// Encantis scratch ABI. 32 header words, then one 12-word record per
+// Encantis scratch ABI. 32 header words, then one 13-word record per
 // territory and variable length neighbor and sea lists. Never retain this
 // buffer across calls. Both kernels finish before control returns to Dart.
-int row(int t) => 32 + 12 * t;
+int row(int t) => 32 + 13 * t;
 
 Int32List board(MapInfo map, int players) {
   final n = map.territories.length;

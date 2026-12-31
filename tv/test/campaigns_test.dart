@@ -331,6 +331,96 @@ void main() {
     expect(chooseAction(apply(s, shot), 0)!.type, 'done');
   });
 
+  test('a wall needs your own city in Domination and protects that land alone', () {
+    final s = line([0, 0, 1])..phase = 'development';
+    s.settings.citiesToWin = 0;
+    s.players.first
+      ..stockpile = 0
+      ..stock = Stock(wallCost - 2, 1, 0, 2);
+    s.territories[1].city = true;
+    s.territories[2].city = true;
+    final build = Action.fromJson(const Action('buildWall', 0, territory: 1).toJson());
+    for (final t in [0, 2]) {
+      expect(tryApply(s, Action('buildWall', 0, territory: t)).error, isNotNull);
+    }
+    expect(affordable(s, 0), contains('wall'));
+    final built = apply(s, build);
+    expect(built.players.first.stock.total, 1);
+    expect(built.log.last.event.kind, 'wall');
+    expect(defense(built, 1), defense(s, 1) + wallDefense);
+    expect(defense(built, 0), defense(s, 0));
+    expect(bearing(built, 0, 2), bearing(s, 0, 2));
+    final saved = GameState.fromJson(jsonDecode(jsonEncode(built)) as Map<String, dynamic>);
+    expect(saved.territories.map((t) => t.wall), [false, true, false]);
+    built.players.first.stock = Stock(wallCost);
+    expect(tryApply(built, build).error, isNotNull, reason: 'one wall per city');
+    s.players.first.stock = Stock(wallCost - 1);
+    expect(tryApply(s, build).error, isNotNull);
+    s.players.first.stock = Stock(wallCost);
+    s.settings.citiesToWin = 3;
+    expect(tryApply(s, build).error, isNotNull);
+  });
+
+  test('capture takes the city and destroys its wall', () {
+    final s = line([0, 1, 1]);
+    s.settings
+      ..citiesToWin = 0
+      ..chance = 'high';
+    s.territories.first.weapon = true;
+    s.territories[1]
+      ..city = true
+      ..wall = true;
+    var won = s;
+    for (s.seed = 1; !won.territories[1].city || won.territories[1].owner != 0; s.seed++) {
+      won = apply(apply(s, const Action('plan', 0, target: 1)), const Action('attack', 0));
+    }
+    expect(won.territories[1].wall, isFalse);
+    expect(s.territories[1].wall, isTrue);
+  });
+
+  test('a catapult can destroy a wall, which shields its city until then', () {
+    final s = line([0, 1]);
+    s.settings.citiesToWin = 0;
+    s.players.first
+      ..stockpile = 0
+      ..stock = Stock(shotCost);
+    s.territories.first.catapult = true;
+    s.territories.last
+      ..horse = true
+      ..city = true
+      ..wall = true;
+    GameState fire(String item) => apply(s, Action('fireCatapult', 0, target: 1, item: item));
+    expect(shotOptions(s.territories.last), ['wall', 'horse']);
+    expect(() => fire('city'), throwsA(isA<RuleError>()));
+    expect(fire('horse').territories.last.wall, isTrue);
+    final hit = fire('wall').territories.last;
+    expect([hit.wall, hit.city], [false, true]);
+    expect(shotOptions(hit), ['city', 'horse']);
+  });
+
+  test('computers build walls and see them when planning attacks', () {
+    for (var depth = 1; depth <= 3; depth++) {
+      final s = line([0, 1])..phase = 'development';
+      s.settings.citiesToWin = 0;
+      s.players.first
+        ..aiDepth = depth
+        ..stockpile = 0
+        ..stock = Stock(wallCost + 4);
+      s.territories.first.city = true;
+      s.territories.last.weapon = true;
+      expect(chooseAction(s, 0)!.type, 'buildWall');
+
+      final war = line([0, 1]);
+      war.settings.citiesToWin = 0;
+      war.players.first.aiDepth = depth;
+      war.territories.first.weapon = true;
+      war.territories.last.city = true;
+      expect(chooseAction(war, 0)!.type, 'plan');
+      war.territories.last.wall = true;
+      expect(chooseAction(war, 0)!.type, 'done');
+    }
+  });
+
   test('Builder invests while Rival saves for a catapult at the same skill', () {
     final s = line([0, 0, 1])
       ..phase = 'development'

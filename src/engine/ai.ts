@@ -7,7 +7,7 @@ import {
   affordable,
   bearing,
   canPay,
-  catapultCost, catapultTargets, shotOptions, shotCost, stockSize, targetsFrom,
+  catapultCost, catapultTargets, shotOptions, shotCost, stockSize, targetsFrom, wallCost, wallDefense,
   canPlace,
   cityCount,
   currentPlayer,
@@ -159,6 +159,8 @@ function develop(s: GameState, p: number): Action | null {
     if (boat) return boat;
   }
   if (s.settings.citiesToWin === 0) {
+    const wall = fortify(s, p);
+    if (wall) return wall;
     const built = mine.some(t => s.territories[t].catapult);
     const style = s.players[p].personality;
     const savingYear = style === 'builder' ? 14 : style === 'rival' ? 8 : 10;
@@ -238,6 +240,22 @@ function develop(s: GameState, p: number): Action | null {
   return null;
 }
 
+function fortify(s: GameState, p: number): Action | null {
+  if (stockSize(s.players[p].stock) < wallCost + 4) return null;
+  let best = -1, most = s.settings.chance === 'high' ? 0.1 : 0.4;
+  for (const t of territoriesOf(s, p)) {
+    const land = s.territories[t];
+    if (!land.city || land.wall) continue;
+    const d = defense(s, t), a = d + threat(s, p, t) + 2;
+    const saved = winOdds(s, a, d) - winOdds(s, a, d + wallDefense);
+    if (saved > most) {
+      most = saved;
+      best = t;
+    }
+  }
+  return best < 0 ? null : {type: 'buildWall', player: p, territory: best};
+}
+
 function coverage(s: GameState, p: number) {
   const scores = s.territories.map(() => 0);
   for (const from of territoriesOf(s, p)) {
@@ -309,9 +327,9 @@ function siege(s: GameState, p: number): Action | null {
   for (const id of catapultTargets(s, p).keys()) {
     const t = s.territories[id];
     for (const hit of shotOptions(t)) {
-      const loss = hit === 'catapult' ? 0 : hit === 'weapon' ? 3 : hit === 'horse' ? 1 : 2;
+      const loss = hit === 'catapult' ? 0 : hit === 'weapon' ? 3 : hit === 'wall' ? wallDefense : hit === 'horse' ? 1 : 2;
       let score = hit === 'catapult' ? 8 : 0;
-      for (const n of hit === 'boat' ? [id] : [id, ...neighbors(s, id)]) {
+      for (const n of hit === 'boat' || hit === 'wall' ? [id] : [id, ...neighbors(s, id)]) {
         if (s.territories[n].owner !== t.owner) continue;
         const a = bearing(s, p, n);
         if (!a) continue;
@@ -346,7 +364,7 @@ function encodeBoard(s: GameState, p: number, naval: boolean) {
   w[31] = map.seas.length;
   for (const q of s.players) w[2 + q.id] = !q.alive ? 0 : q.ai ? 2 : 1;
   const tried = naval ? null : triedThisPhase(s, p);
-  let cursor = 32 + 12 * w[0];
+  let cursor = 32 + 13 * w[0];
   for (const land of map.territories) {
     const id = land.id, t = s.territories[id];
     const owner = s.players[t.owner];
@@ -356,7 +374,8 @@ function encodeBoard(s: GameState, p: number, naval: boolean) {
     cursor += land.neighbors.length;
     const seas = new Set([...t.boats, ...land.seas]);
     w.set([t.owner, Math.round(siteValue(s, id) * 10), start, land.neighbors.length,
-      +t.horse, +t.weapon, +t.city, t.boats.length, loot, +(tried?.has(id) ?? !!t.catapult), cursor, seas.size], 32 + id * 12);
+      +t.horse, +t.weapon, +t.city, t.boats.length, loot, +(tried?.has(id) ?? !!t.catapult), cursor, seas.size,
+      t.wall ? wallDefense : 0], 32 + id * 13);
     for (const sea of seas) {
       w.set([sea, freeBerths(s, id, sea), t.boats.filter(b => b === sea).length], cursor);
       cursor += 3;
@@ -483,7 +502,7 @@ function proposeTrade(s: GameState, p: number): Action | null {
 
 // Reference for board_policy.dart. The tournament JSON stores features in ABI order.
 const models = JSON.parse(readFileSync(new URL('../../tv/tool/board_weights.json', import.meta.url), 'utf8')) as Record<string, Record<string, number>>;
-const row = (t: number) => 32 + 12 * t;
+const row = (t: number) => 32 + 13 * t;
 function prepare(s: GameState) {
   const sites = ['gold', 'iron', 'coal', 'timber', 'horses'];
   s.territories.forEach((t, i) => {
@@ -567,8 +586,8 @@ function refine(s: GameState, p: number, a: Action): Action {
     position(s, p);
     for (const target of catapultTargets(s, p).keys()) {
       for (const item of shotOptions(s.territories[target])) {
-        const i = item === 'catapult' ? 16000 + target : row(target) + {horse: 4, weapon: 5, city: 6, boat: 7}[item];
-        const score = change(i, item === 'catapult' ? -8 : -1) + (target === a.target && item === a.item ? 14000 : 0);
+        const i = item === 'catapult' ? 16000 + target : row(target) + {horse: 4, weapon: 5, city: 6, boat: 7, wall: 12}[item];
+        const score = change(i, item === 'catapult' ? -8 : item === 'wall' ? -wallDefense : -1) + (target === a.target && item === a.item ? 14000 : 0);
         if (score > high) {
           high = score;
           best = {type: 'fireCatapult', player: p, target, item};

@@ -418,7 +418,7 @@ class _GameScreenState extends State<GameScreen> {
           if (person(e.i('player'))) Sound.play('claim', delayMs: delay);
         case 'stockpile':
           if (person(e.i('player'))) Sound.play('stockpile', delayMs: delay);
-        case 'catapult':
+        case 'catapult' || 'wall':
           Sound.play('build', delayMs: delay);
         case 'build':
           final p = e.i('player'), item = e.s('item');
@@ -521,6 +521,8 @@ class _GameScreenState extends State<GameScreen> {
           _toast('The lands have been dealt out.');
         case 'catapult':
           _toast('${_lordName(e.i('player'))} built a catapult${e['territory'] == null ? '' : ' in ${_tname(e.i('territory'))}'}', player: e.i('player'));
+        case 'wall':
+          _toast('${_lordName(e.i('player'))} built a city wall in ${_tname(e.i('territory'))}', player: e.i('player'));
         case 'build':
           _toast('${_lordName(e.i('player'))} built a ${_itemLabel[e.s('item')]!.toLowerCase()} in ${_tname(e.i('territory'))}', player: e.i('player'));
         case 'trade':
@@ -1161,6 +1163,7 @@ class _GameScreenState extends State<GameScreen> {
     ]);
     if (ts.site != null) add(ts.site!, goodLabels[ts.site]! + (isDoubled(s, t) ? ' ×2' : ''), goodColors[ts.site]!);
     if (ts.city) add('city', 'City', accent);
+    if (ts.wall) add('wall', 'Wall');
     if (ts.catapult) add('catapult', 'Catapult');
     if (ts.weapon) add('weapon', 'Weapon');
     if (ts.horse) add('horse', 'Horse');
@@ -1265,6 +1268,7 @@ class _GameScreenState extends State<GameScreen> {
     final bits = [
       ts.site != null ? goodLabels[ts.site]! + (isDoubled(s, t) ? ' ×2' : '') : 'no resource',
       if (ts.city) 'city',
+      if (ts.wall) 'wall',
       if (ts.catapult) 'catapult',
       if (ts.weapon) 'weapon',
       if (ts.horse) 'horse',
@@ -1316,9 +1320,9 @@ class _GameScreenState extends State<GameScreen> {
     }
     String units(TerritoryState x, {bool boats = false}) =>
         [if (x.horse) 'horse 1', if (x.city) 'city 2', if (x.weapon) 'weapon 3', if (boats && x.boats.isNotEmpty) 'boats ${2 * x.boats.length}'].join(' + ');
-    final own = units(ts, boats: true);
+    final own = [units(ts, boats: true), if (ts.wall) 'wall $wallDefense'].where((x) => x.isNotEmpty).join(' + ');
     return [
-      (t, 1 + unitPoints(ts) + 2 * ts.boats.length, own.isEmpty ? 'the land 1' : 'the land 1 + $own'),
+      (t, 1 + unitPoints(ts) + (ts.wall ? wallDefense : 0) + 2 * ts.boats.length, own.isEmpty ? 'the land 1' : 'the land 1 + $own'),
       for (final n in neighbors(s, t))
         if (s.territories[n].owner == ts.owner)
           (n, 1 + unitPoints(s.territories[n]), units(s.territories[n]).isEmpty ? 'touching 1' : 'touching 1 + ${units(s.territories[n])}'),
@@ -1567,6 +1571,7 @@ class _GameScreenState extends State<GameScreen> {
       case 'placeStockpile':
       case 'moveStockpile':
       case 'build':
+      case 'buildWall':
         return a.territory == null ? null : Highlight(selected: [a.territory!], tint: color);
       case 'ship':
         final m = a.move!;
@@ -1720,10 +1725,15 @@ class _GameScreenState extends State<GameScreen> {
     final p = _player(seat);
     final level = s.settings.level;
     final mine = territoriesOf(s, seat);
-    final catalog = ['city', 'weapon', if (level >= 3) 'boat', if (s.settings.domination) 'catapult'];
-    String name(String it) => it == 'catapult' ? 'Catapult' : _itemLabel[it]!;
+    final catalog = ['city', 'weapon', if (level >= 3) 'boat', if (s.settings.domination) ...['catapult', 'wall']];
+    String name(String it) => switch (it) {
+      'catapult' => 'Catapult',
+      'wall' => 'City wall',
+      _ => _itemLabel[it]!,
+    };
     String price(String it, {bool payableOnly = false}) {
       if (it == 'catapult') return '$catapultCost goods · $shotCost per shot';
+      if (it == 'wall') return '$wallCost goods · +$wallDefense defense for a city';
       return recipes(level, it).where((r) => !payableOnly || canPay(p.stock, r.cost)).map((r) => costText(r.cost)).join(' or ');
     }
 
@@ -1760,9 +1770,9 @@ class _GameScreenState extends State<GameScreen> {
         final targets = targetsFrom(s, seat, t);
         return (effect: '${targets.length} ${targets.length == 1 ? 'target' : 'targets'} in range', marked: targets);
       }
-      if (it == 'weapon') {
+      if (it == 'weapon' || it == 'wall') {
         final before = defense(s, t);
-        return (effect: 'Defense $before to ${before + 3}', marked: const <int>[]);
+        return (effect: 'Defense $before to ${before + (it == 'wall' ? wallDefense : 3)}', marked: const <int>[]);
       }
       return (effect: 'Carries forces over water', marked: const <int>[]);
     }
@@ -1774,13 +1784,14 @@ class _GameScreenState extends State<GameScreen> {
       for (final it in choices) {
         if (!canPlace(s, seat, it, t)) continue;
         final (:effect, :marked) = impact(it, t);
-        if (it == 'catapult') {
+        if (it == 'catapult' || it == 'wall') {
+          final wall = it == 'wall';
           out.add((
-            key: 'catapult',
-            label: 'Build catapult',
+            key: it,
+            label: 'Build $it',
             icon: it,
-            sub: '${costText(catapultPayment(p.stock, catapultCost))} · $effect',
-            action: Action('buildCatapult', seat, territory: t),
+            sub: '${costText(mixedPayment(p.stock, wall ? wallCost : catapultCost))} · $effect',
+            action: Action(wall ? 'buildWall' : 'buildCatapult', seat, territory: t),
             marked: marked,
             sea: null,
           ));
@@ -2595,7 +2606,7 @@ class _GameScreenState extends State<GameScreen> {
               text: 'If you win: ',
               style: TextStyle(color: ok, fontWeight: FontWeight.w700),
             ),
-            TextSpan(text: 'you take ${_tname(target)}${stuff.isEmpty ? '' : ' with ${_list(stuff)}'}.'),
+            TextSpan(text: 'you take ${_tname(target)}${stuff.isEmpty ? '' : ' with ${_list(stuff)}'}.${t.wall ? ' Its wall falls.' : ''}'),
             if (moving.isNotEmpty) TextSpan(text: ' Your ${_list(moving)} ${moving.length > 1 ? 'move' : 'moves'} in.'),
             if (clash.isNotEmpty) TextSpan(text: ' Only one ${_list(clash)} fits per land: you keep theirs.'),
             if (odds < 1) ...[
@@ -2759,8 +2770,8 @@ class _GameScreenState extends State<GameScreen> {
         return _pickPanel(
           seat,
           title: 'Aim catapult',
-          hint: _picked == null ? 'Choose a land within $catapultRange squares.' : 'Choose one piece to destroy. The rival keeps the land.',
-          header: [_p('Spend ${costText(catapultPayment(p.stock, shotCost))} · ${p.stock.total - shotCost} goods left')],
+          hint: _picked == null ? 'Choose a land within $catapultRange squares.' : 'Choose one piece to destroy. The rival keeps the land.${s.territories[_picked!].wall ? ' The wall shields the city.' : ''}',
+          header: [_p('Spend ${costText(mixedPayment(p.stock, shotCost))} · ${p.stock.total - shotCost} goods left')],
           preview: (t) => [_p('From ${_tname(shots[t]!)} · ${shotOptions(s.territories[t]).join(', ')}')],
           lands: shots.keys.toSet(),
           start: shots.keys.first,
@@ -3273,6 +3284,8 @@ class _GameScreenState extends State<GameScreen> {
           ]);
         case 'catapult':
           out.add([lord(e.i('player')), t(' built a catapult')]);
+        case 'wall':
+          out.add([lord(e.i('player')), t(' built a city wall in '), t(_tname(e.i('territory')))]);
         case 'shot':
           out.add([lord(e.i('player')), t(' destroyed a ${e.s('item')} in ${_tname(e.i('target'))}')]);
         case 'build' when e.s('item') == 'city':

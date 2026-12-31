@@ -161,6 +161,8 @@ Action? _develop(GameState s, int p, int depth) {
     if (boat != null) return boat;
   }
   if (s.settings.domination) {
+    final wall = _fortify(s, p);
+    if (wall != null) return wall;
     final style = s.players[p].personality;
     final built = mine.any((t) => s.territories[t].catapult);
     // Let cities pay for themselves before saving. A surplus can fund both.
@@ -251,6 +253,24 @@ Action? _develop(GameState s, int p, int depth) {
     return _fleet(s, p, _Fleet.reserve);
   }
   return null;
+}
+
+// Wall the city whose fall it would best prevent, expecting a rival to bring
+// a little more than already borders it. Keep enough goods for a city.
+Action? _fortify(GameState s, int p) {
+  if (s.players[p].stock.total < wallCost + 4) return null;
+  var best = -1;
+  var most = s.settings.chance == 'high' ? 0.1 : 0.4;
+  for (final t in territoriesOf(s, p)) {
+    if (!canPlace(s, p, 'wall', t)) continue;
+    final d = defense(s, t), a = d + _threat(s, p, t) + 2;
+    final saved = winOdds(s, a, d) - winOdds(s, a, d + wallDefense);
+    if (saved > most) {
+      most = saved;
+      best = t;
+    }
+  }
+  return best < 0 ? null : Action('buildWall', p, territory: best);
 }
 
 // Score positions by the number of rival assets in reach. Favor those
@@ -357,6 +377,7 @@ void encodeBoard(GameState s, int p, {required bool naval}) {
     w[base + 9] = (tried?.contains(id) ?? t.catapult) ? 1 : 0;
     w[base + 10] = cursor;
     w[base + 11] = water ? land.seas.length : 0;
+    w[base + 12] = t.wall ? wallDefense : 0;
     if (!water || land.seas.isEmpty) continue;
     // Keep boat order for exact tie breaking. A newly captured port may
     // launch the second attack even if it had no boats at the start.
@@ -556,11 +577,13 @@ Action? _siege(GameState s, int p) {
           ? 0
           : hit == 'weapon'
           ? 3
+          : hit == 'wall'
+          ? wallDefense
           : hit == 'horse'
           ? 1
           : 2;
       var score = hit == 'catapult' ? 8 : 0;
-      for (final n in [id, if (hit != 'boat') ...neighbors(s, id)]) {
+      for (final n in [id, if (hit != 'boat' && hit != 'wall') ...neighbors(s, id)]) {
         if (s.territories[n].owner != t.owner) continue;
         final a = bearing(s, p, n);
         if (a == 0) continue;
